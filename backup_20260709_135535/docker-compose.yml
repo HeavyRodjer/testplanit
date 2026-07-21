@@ -1,0 +1,91 @@
+services:
+  # 1. Основное приложение TestPlanIt
+  app:
+    image: ghcr.io/testplanit/testplanit:latest
+    container_name: testplanit_app
+    restart: always
+    ports:
+      - "3300:3000"
+    env_file:
+      - .env
+    # Кастомную команду (command:) ПОЛНОСТЬЮ УДАЛЯЕМ. Образ сам запустит нужный старт-скрипт.
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      elasticsearch:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  # 2. База данных PostgreSQL
+  db:
+    image: postgres:15-alpine
+    container_name: testplanit_db
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 3. Брокер задач Valkey (Заменяет старый Redis)
+  redis:
+    image: valkey/valkey:7.2-alpine
+    container_name: testplanit_redis
+    restart: always
+    volumes:
+      - redisdata:/data
+
+  # 4. Поисковый движок Elasticsearch
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.1
+    container_name: testplanit_search
+    restart: always
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9200/_cluster/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 5. Хранилище файлов MinIO (S3)
+  minio:
+    image: minio/minio:latest
+    container_name: testplanit_storage
+    restart: always
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
+    volumes:
+      - miniodata:/data
+    command: server /data --console-address ":9001"
+
+  # 6. Автоматическое создание бакета в MinIO
+  minio-create-bucket:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c " until (/usr/bin/mc alias set localminio http://minio:9000 ${S3_ACCESS_KEY} ${S3_SECRET_KEY}) do echo 'Waiting for MinIO...' && sleep 1; done; /usr/bin/mc mb --ignore-existing localminio/${S3_BUCKET}; /usr/bin/mc policy set download localminio/${S3_BUCKET}; exit 0; "
+
+volumes:
+  pgdata:
+  redisdata:
+  esdata:
+  miniodata:
